@@ -1143,7 +1143,7 @@ impl Connection<'_> {
                                 }
                             }
                             Err(err) =>  {
-                                conn.on_close(&err.to_string(), false).await;
+                                conn.on_close(&err.to_string(), true).await;
                                 break;
                             }
                         }
@@ -1166,7 +1166,7 @@ impl Connection<'_> {
                         }
                     }
                     if let Err(err) = conn.stream.send(&value as &Message).await {
-                        conn.on_close(&err.to_string(), false).await;
+                        conn.on_close(&err.to_string(), true).await;
                         break;
                     }
                 },
@@ -1216,7 +1216,7 @@ impl Connection<'_> {
                             #[cfg(not(target_os = "ios"))]
                             if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
                                 if let Err(err) = conn.stream.send(&msg_out).await {
-                                    conn.on_close(&err.to_string(), false).await;
+                                    conn.on_close(&err.to_string(), true).await;
                                     break;
                                 }
                                 continue;
@@ -1227,7 +1227,7 @@ impl Connection<'_> {
 
                     let msg: &Message = &msg;
                     if let Err(err) = conn.stream.send(msg).await {
-                        conn.on_close(&err.to_string(), false).await;
+                        conn.on_close(&err.to_string(), true).await;
                         break;
                     }
                 },
@@ -1245,6 +1245,15 @@ impl Connection<'_> {
                         ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
                             if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
                                 conn.privacy_preparation = None;
+                                conn.send(crate::common::make_privacy_mode_msg(
+                                    back_notification::PrivacyModeState::PrvOffUnknown,
+                                    impl_key,
+                                )).await;
+                            }
+                        }
+                        #[cfg(target_os = "linux")]
+                        ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
+                            if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
                                 conn.send(crate::common::make_privacy_mode_msg(
                                     back_notification::PrivacyModeState::PrvOffUnknown,
                                     impl_key,
@@ -1326,6 +1335,9 @@ impl Connection<'_> {
 
         if let Some(video_privacy_conn_id) = privacy_mode::get_privacy_mode_conn_id() {
             if video_privacy_conn_id == id {
+                // A close without `on_close` would lock only after the outputs are shown again.
+                #[cfg(target_os = "linux")]
+                conn.on_close("End", true).await;
                 let _ = Self::turn_off_privacy_to_msg(id, String::new());
             }
         }
@@ -1357,6 +1369,7 @@ impl Connection<'_> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender) {
         let mut block_input_mode = false;
+        let mut sent_keys = false;
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             rdev::set_mouse_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
@@ -1378,6 +1391,7 @@ impl Connection<'_> {
                         );
                     }
                     MessageInput::Key((mut msg, press)) => {
+                        sent_keys = true;
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
                         if press {
@@ -1428,6 +1442,11 @@ impl Connection<'_> {
                     }
                 }
             }
+        }
+        // The session is gone, so a key it holds gets no key-up. Only a session that typed:
+        // this thread starts before login, and the release also lifts keys other sessions hold.
+        if sent_keys {
+            release_pressed_keys();
         }
         #[cfg(target_os = "linux")]
         clear_remapped_keycode();
@@ -2101,7 +2120,7 @@ impl Connection<'_> {
                 json!(privacy_mode::get_supported_privacy_mode_impl()),
             );
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             platform_additions.insert(
                 "supported_privacy_mode_impl".into(),
@@ -5582,6 +5601,8 @@ impl Connection<'_> {
             privacy_mode::macos::turn_off_before_lock(self.inner.id());
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             lock_screen().await;
+            #[cfg(target_os = "linux")]
+            privacy_mode::linux::wait_locked(self.inner.id()).await;
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let data = if self.chat_unanswered || self.file_transferred && cfg!(feature = "flutter") {
