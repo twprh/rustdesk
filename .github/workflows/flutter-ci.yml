@@ -7,16 +7,16 @@ on:
     paths-ignore:
     - "docs/**"
     - "README.md"
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - ".github/**"
-      - "docs/**"
-      - "README.md"
-      - "res/**"
-      - "appimage/**"
-      - "flatpak/**"
+#  push:
+#    branches:
+#      - master
+#    paths-ignore:
+#      - ".github/**"
+#      - "docs/**"
+#      - "README.md"
+#      - "res/**"
+#      - "appimage/**"
+#      - "flatpak/**"
 
 # A new push to a pull request cancels the run of its previous commit; master runs are never cancelled.
 concurrency:
